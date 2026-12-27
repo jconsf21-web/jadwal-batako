@@ -997,7 +997,7 @@
             '<div class="fatal-error">' +
             '<strong>Aplikasi mengalami error:</strong>' +
             '<pre>' + escapeHtml(msg) + '</pre>' +
-            '<button type="button" class="btn btn-navy btn-block" style="margin-top:10px;" onclick="window.applyReset()">Muat Ulang Data Contoh</button>' +
+            '<button type="button" class="btn btn-navy btn-block" style="margin-top:10px;" onclick="window.applyClearAll()">Kosongkan &amp; Muat Ulang</button>' +
             '</div>';
         }
       }
@@ -1005,7 +1005,7 @@
       // ============================================================
       // KONSTANTA
       // ============================================================
-      var STORAGE_KEY = 'jadwal_batako_clean_v3';
+      var STORAGE_KEY = 'jadwal_batako_clean_v4';
       var MAX_DAILY_CAPACITY = 1250;
       var NAMA_HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
       var NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
@@ -1034,7 +1034,7 @@
       var lastSyncedAt = 0;
 
       // ============================================================
-      // STATE APLIKASI
+      // STATE APLIKASI (BERSIH - TANPA DATA CONTOH)
       // ============================================================
       var nowInit = new Date();
       var state = {
@@ -1326,7 +1326,7 @@
       }
 
       // ============================================================
-      // LOCALSTORAGE (AMAN DENGAN TRY/CATCH)
+      // LOCALSTORAGE & AUTO-SYNC FIREBASE (BERSIH & AMAN)
       // ============================================================
       function setSyncStatus(mode, text) {
         var el = document.getElementById('syncStatusEl');
@@ -1352,7 +1352,7 @@
       function saveData() {
         lastSyncedAt = Date.now();
         saveLocalOnly();
-        if (cloudReady && cloudDb) {
+        if (cloudReady && cloudDb && currentUser) {
           setSyncStatus('saving', '● Menyimpan...');
           try {
             cloudDb.collection(FIRESTORE_COLLECTION).doc(FIRESTORE_DOC_ID).set({
@@ -1381,13 +1381,13 @@
         cloudUnsubscribe = docRef.onSnapshot(function (snap) {
           cloudReady = true;
           if (!snap.exists) {
-            // Dokumen belum ada: unggah data awal lokal ke Firestore
-            saveData();
+            // Dokumen belum ada di cloud: biarkan bersih, jangan auto-upload data lama
+            setSyncStatus('online', '● Online Sync');
             return;
           }
           var data = snap.data() || {};
           var remoteTs = Number(data.updatedAt || 0);
-          if (remoteTs && remoteTs > lastSyncedAt) {
+          if (remoteTs >= lastSyncedAt) {
             state.orders = Array.isArray(data.orders) ? data.orders : [];
             state.deliveries = Array.isArray(data.deliveries) ? data.deliveries : [];
             state.history = Array.isArray(data.history) ? data.history : [];
@@ -1608,8 +1608,14 @@
             setSyncStatus('online', '● Online Sync');
             showToast('Data berhasil disinkronkan dari cloud!', 'success');
           } else {
-            saveData();
-            showToast('Data lokal diunggah ke cloud.', 'success');
+            state.orders = [];
+            state.deliveries = [];
+            state.history = [];
+            lastSyncedAt = 0;
+            saveLocalOnly();
+            render();
+            setSyncStatus('online', '● Online Sync');
+            showToast('Database cloud kosong. Siap menerima data baru.', 'success');
           }
         }).catch(function () {
           setSyncStatus('local', '● Mode Lokal');
@@ -1617,117 +1623,14 @@
         });
       };
 
-      function seedSampleData() {
-        var today = nextWorkDay(getTodayStr());
-        var d2 = nextWorkDay(addDays(today, 1));
-        var d3 = nextWorkDay(addDays(d2, 1));
-
-        var o1 = uid('ord');
-        var o2 = uid('ord');
-        var o3 = uid('ord');
-        var o4 = uid('ord');
-
-        state.orders = [
-          {
-            id: o1,
-            customerName: 'Pak Budi Santoso',
-            phone: '081234567890',
-            address: 'Jl. El Tari No. 14, Oebobo',
-            deliveryType: 'diantar',
-            totalQty: 500,
-            chunkSize: 250,
-            startDate: today,
-            pricePerPcs: 2500,
-            totalPrice: 1250000,
-            paidAmount: 500000,
-            payStatus: 'dp',
-            payMethod: 'transfer',
-            pickupStatus: null,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: o2,
-            customerName: 'Ibu Maria Lusi',
-            phone: '085239876543',
-            address: 'Perum Penfui Blok C2',
-            deliveryType: 'diantar',
-            totalQty: 500,
-            chunkSize: 500,
-            startDate: today,
-            pricePerPcs: 2500,
-            totalPrice: 1250000,
-            paidAmount: 1250000,
-            payStatus: 'lunas',
-            payMethod: 'cash',
-            pickupStatus: null,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: o3,
-            customerName: 'Mandor Yanto',
-            phone: '082144556677',
-            address: 'Jl. Timor Raya KM 7',
-            deliveryType: 'ambil_sendiri',
-            totalQty: 300,
-            chunkSize: 300,
-            startDate: today,
-            pricePerPcs: 2400,
-            totalPrice: 720000,
-            paidAmount: 200000,
-            payStatus: 'dp',
-            payMethod: 'cash',
-            pickupStatus: 'sudah_diambil',
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: o4,
-            customerName: 'CV Sinar Bangunan',
-            phone: '081337001122',
-            address: 'Jl. Sudirman No. 88',
-            deliveryType: 'diantar',
-            totalQty: 250,
-            chunkSize: 250,
-            startDate: d2,
-            pricePerPcs: 2500,
-            totalPrice: 625000,
-            paidAmount: 0,
-            payStatus: 'dp',
-            payMethod: 'transfer',
-            pickupStatus: null,
-            createdAt: new Date().toISOString()
-          }
-        ];
-
-        state.deliveries = [
-          { id: uid('del'), orderId: o1, qty: 250, scheduledDate: today, deliveryType: 'diantar', tripIndex: 1, totalTrips: 2 },
-          { id: uid('del'), orderId: o2, qty: 500, scheduledDate: today, deliveryType: 'diantar', tripIndex: 1, totalTrips: 1 },
-          { id: uid('del'), orderId: o1, qty: 250, scheduledDate: d2, deliveryType: 'diantar', tripIndex: 2, totalTrips: 2 },
-          { id: uid('del'), orderId: o4, qty: 250, scheduledDate: d3, deliveryType: 'diantar', tripIndex: 1, totalTrips: 1 }
-        ];
-
-        state.history = [
-          {
-            id: uid('his'),
-            orderId: o3,
-            qty: 300,
-            deliveredAt: new Date().toISOString(),
-            deliveryType: 'ambil_sendiri',
-            customerName: 'Mandor Yanto',
-            phone: '082144556677',
-            address: 'Jl. Timor Raya KM 7',
-            payStatusAtFinish: 'dp',
-            note: 'Ambil sendiri di lokasi'
-          }
-        ];
-
-        saveData();
-      }
-
       function loadData() {
         try {
           var raw = window.localStorage.getItem(STORAGE_KEY);
           if (!raw) {
-            seedSampleData();
+            state.orders = [];
+            state.deliveries = [];
+            state.history = [];
+            lastSyncedAt = 0;
             return;
           }
           var parsed = JSON.parse(raw);
@@ -1735,11 +1638,11 @@
           state.deliveries = Array.isArray(parsed.deliveries) ? parsed.deliveries : [];
           state.history = Array.isArray(parsed.history) ? parsed.history : [];
           lastSyncedAt = Number(parsed.updatedAt || 0);
-          if (state.orders.length === 0 && state.deliveries.length === 0 && state.history.length === 0) {
-            seedSampleData();
-          }
         } catch (err) {
-          seedSampleData();
+          state.orders = [];
+          state.deliveries = [];
+          state.history = [];
+          lastSyncedAt = 0;
         }
       }
 
@@ -1985,8 +1888,8 @@
                 '<div class="text-qty">' + formatNumber(del.qty) + ' pcs</div>' +
                 '<div class="text-soft">Trip ' + del.tripIndex + '/' + del.totalTrips + '</div></div></div>' +
                 '<div class="grid-2">' +
-                '<button type="button" class="btn btn-emerald" onclick="window.openFinishModal(\'' + del.id + '\')">Selesai</button>' +
-                '<button type="button" class="btn btn-warning-outline" onclick="window.openPostponeModal(\'' + del.id + '\')">Tunda</button>' +
+                '<button type="button" class="btn btn-emerald" onclick="window.openFinishModal('' + del.id + '')">Selesai</button>' +
+                '<button type="button" class="btn btn-warning-outline" onclick="window.openPostponeModal('' + del.id + '')">Tunda</button>' +
                 '</div></article>';
             }
             html += '</div>';
@@ -2079,7 +1982,7 @@
 
           if (dt === state.selectedCalendarDate) cls += ' selected';
           if (dt === todayStr) cls += ' today';
-          cells += '<button type="button" class="cal-cell ' + cls + '" onclick="window.pickCalDate(\'' + dt + '\')">' +
+          cells += '<button type="button" class="cal-cell ' + cls + '" onclick="window.pickCalDate('' + dt + '')">' +
             mark + '<span class="cal-day">' + day + '</span><span class="cal-sub">' + sub + '</span></button>';
         }
 
@@ -2132,7 +2035,7 @@
           '<div class="text-right"><div class="text-soft">SISA</div><div class="title-md" style="color:' + (selSun || selStats.sisa === 0 ? '#dc2626' : '#047857') + ';">' + (selSun ? 'Libur' : formatNumber(selStats.sisa)) + '</div></div></div>' +
           (selSun ? '' : buildQuotaStatusHtml(selStats)) +
           detailHtml +
-          '<button type="button" class="btn btn-emerald btn-block btn-lg" onclick="' + (canStart ? ('window.startFromCalDate(\'' + sel + '\')') : '') + '" ' + (canStart ? '' : 'disabled') + '>' +
+          '<button type="button" class="btn btn-emerald btn-block btn-lg" onclick="' + (canStart ? ('window.startFromCalDate('' + sel + '')') : '') + '" ' + (canStart ? '' : 'disabled') + '>' +
           (selSun ? 'Libur (Pilih Hari Lain)' : (selPast ? 'Tanggal Sudah Lewat' : 'Mulai Order dari Tanggal Ini')) +
           '</button></section>'
         );
@@ -2186,37 +2089,37 @@
         var sizeBtns = '';
         for (var s = 0; s < sizes.length; s++) {
           var sz = sizes[s];
-          sizeBtns += '<button type="button" class="choice-btn ' + (Number(d.chunkSize) === sz ? 'active' : '') + '" onclick="window.setDraft(\'chunkSize\', ' + sz + ', true)">' + sz + ' pcs</button>';
+          sizeBtns += '<button type="button" class="choice-btn ' + (Number(d.chunkSize) === sz ? 'active' : '') + '" onclick="window.setDraft('chunkSize', ' + sz + ', true)">' + sz + ' pcs</button>';
         }
 
         return (
           '<form class="card stack-lg" onsubmit="window.submitNewOrder(event)">' +
           '<div class="row-between"><div class="title-md">Input Order Baru</div><span class="badge badge-emerald">Auto-Schedule</span></div>' +
           '<div class="segmented">' +
-          '<button type="button" class="' + (d.deliveryType === 'diantar' ? 'active' : '') + '" onclick="window.setDraft(\'deliveryType\', \'diantar\', true)">Diantar</button>' +
-          '<button type="button" class="' + (d.deliveryType === 'ambil_sendiri' ? 'active-purple' : '') + '" onclick="window.setDraft(\'deliveryType\', \'ambil_sendiri\', true)">Ambil Sendiri</button>' +
+          '<button type="button" class="' + (d.deliveryType === 'diantar' ? 'active' : '') + '" onclick="window.setDraft('deliveryType', 'diantar', true)">Diantar</button>' +
+          '<button type="button" class="' + (d.deliveryType === 'ambil_sendiri' ? 'active-purple' : '') + '" onclick="window.setDraft('deliveryType', 'ambil_sendiri', true)">Ambil Sendiri</button>' +
           '</div>' +
           '<div class="stack-md">' +
           '<div class="form-group"><label class="form-label">Nama Customer *</label>' +
-          '<input class="form-input" type="text" required value="' + escapeHtml(d.customerName) + '" oninput="window.setDraft(\'customerName\', this.value)" placeholder="Contoh: Pak Hendra" /></div>' +
+          '<input class="form-input" type="text" required value="' + escapeHtml(d.customerName) + '" oninput="window.setDraft('customerName', this.value)" placeholder="Contoh: Pak Hendra" /></div>' +
           '<div class="form-group"><label class="form-label">Nomor WhatsApp</label>' +
-          '<input class="form-input" type="tel" value="' + escapeHtml(d.phone) + '" oninput="window.setDraft(\'phone\', this.value)" placeholder="0812xxxxxxxx" /></div>' +
+          '<input class="form-input" type="tel" value="' + escapeHtml(d.phone) + '" oninput="window.setDraft('phone', this.value)" placeholder="0812xxxxxxxx" /></div>' +
           '<div class="form-group"><label class="form-label">Alamat / Lokasi</label>' +
-          '<textarea class="form-textarea" rows="2" oninput="window.setDraft(\'address\', this.value)" placeholder="Jalan, nomor rumah, patokan...">' + escapeHtml(d.address) + '</textarea></div>' +
+          '<textarea class="form-textarea" rows="2" oninput="window.setDraft('address', this.value)" placeholder="Jalan, nomor rumah, patokan...">' + escapeHtml(d.address) + '</textarea></div>' +
           '</div>' +
           '<div class="grid-2">' +
           '<div class="form-group"><label class="form-label">Total Batako (pcs) *</label>' +
-          '<input class="form-input" type="number" min="1" required value="' + d.totalQty + '" oninput="window.setDraft(\'totalQty\', Number(this.value))" /></div>' +
+          '<input class="form-input" type="number" min="1" required value="' + d.totalQty + '" oninput="window.setDraft('totalQty', Number(this.value))" /></div>' +
           '<div class="form-group"><label class="form-label">Harga / pcs (Rp) *</label>' +
-          '<input class="form-input" type="number" min="0" required value="' + d.pricePerPcs + '" oninput="window.setDraft(\'pricePerPcs\', Number(this.value))" /></div>' +
+          '<input class="form-input" type="number" min="0" required value="' + d.pricePerPcs + '" oninput="window.setDraft('pricePerPcs', Number(this.value))" /></div>' +
           '</div>' +
           (d.deliveryType === 'diantar' ? (
             '<div class="card-sub stack-md" style="background:var(--emerald-soft);border-color:var(--emerald-border);">' +
             '<div class="form-group"><label class="form-label">Pcs per Pengantaran (Trip)</label>' +
             '<div class="grid-3">' + sizeBtns + '</div></div>' +
             '<div class="form-group"><div class="row-between"><label class="form-label">Tanggal Mulai Antar *</label>' +
-            '<button type="button" style="font-size:11px;font-weight:800;color:var(--emerald-dark);" onclick="window.switchTab(\'kalender\')">Pilih dari Kalender</button></div>' +
-            '<input class="form-input" type="date" required value="' + d.startDate + '" onchange="window.setDraft(\'startDate\', this.value, false)" /></div>' +
+            '<button type="button" style="font-size:11px;font-weight:800;color:var(--emerald-dark);" onclick="window.switchTab('kalender')">Pilih dari Kalender</button></div>' +
+            '<input class="form-input" type="date" required value="' + d.startDate + '" onchange="window.setDraft('startDate', this.value, false)" /></div>' +
             '<div><div class="text-soft" style="margin-bottom:4px;">Preview Pembagian Otomatis:</div>' +
             '<div id="liveSchedulePreview" style="background:#fff;border:1px solid var(--emerald-border);border-radius:10px;padding:8px 10px;">' + planHtml + '</div></div></div>'
           ) : (
@@ -2229,16 +2132,16 @@
           '<span id="liveTotalPrice" style="font-size:19px;font-weight:900;color:#6ee7b7;">' + formatRupiah(total) + '</span></div>' +
           '<div class="stack-md">' +
           '<div class="grid-2">' +
-          '<button type="button" class="choice-btn ' + (d.payStatus === 'lunas' ? 'active' : '') + '" onclick="window.setDraft(\'payStatus\', \'lunas\', true)">Bayar Full (Lunas)</button>' +
-          '<button type="button" class="choice-btn ' + (d.payStatus === 'dp' ? 'active-warning' : '') + '" onclick="window.setDraft(\'payStatus\', \'dp\', true)">DP / Belum Lunas</button>' +
+          '<button type="button" class="choice-btn ' + (d.payStatus === 'lunas' ? 'active' : '') + '" onclick="window.setDraft('payStatus', 'lunas', true)">Bayar Full (Lunas)</button>' +
+          '<button type="button" class="choice-btn ' + (d.payStatus === 'dp' ? 'active-warning' : '') + '" onclick="window.setDraft('payStatus', 'dp', true)">DP / Belum Lunas</button>' +
           '</div>' +
           '<div class="grid-2">' +
-          '<button type="button" class="choice-btn ' + (d.payMethod === 'cash' ? 'active-navy' : '') + '" onclick="window.setDraft(\'payMethod\', \'cash\', true)">Cash</button>' +
-          '<button type="button" class="choice-btn ' + (d.payMethod === 'transfer' ? 'active-navy' : '') + '" onclick="window.setDraft(\'payMethod\', \'transfer\', true)">Transfer</button>' +
+          '<button type="button" class="choice-btn ' + (d.payMethod === 'cash' ? 'active-navy' : '') + '" onclick="window.setDraft('payMethod', 'cash', true)">Cash</button>' +
+          '<button type="button" class="choice-btn ' + (d.payMethod === 'transfer' ? 'active-navy' : '') + '" onclick="window.setDraft('payMethod', 'transfer', true)">Transfer</button>' +
           '</div>' +
           (d.payStatus === 'dp' ? (
             '<div class="form-group"><label class="form-label">Nominal DP (Rp)</label>' +
-            '<input class="form-input" type="number" min="0" value="' + d.dpAmount + '" oninput="window.setDraft(\'dpAmount\', Number(this.value))" /></div>'
+            '<input class="form-input" type="number" min="0" value="' + d.dpAmount + '" oninput="window.setDraft('dpAmount', Number(this.value))" /></div>'
           ) : '') +
           '</div>' +
           '<button type="submit" class="btn btn-emerald btn-block btn-lg">Simpan Order</button></form>'
@@ -2341,7 +2244,7 @@
           '<div class="section-label">Daftar Tagihan & Order Aktif</div>';
 
         if (activeList.length === 0) {
-          html += '<div class="card text-center text-muted">Semua tagihan yang selesai & lunas sudah pindah ke tab <strong>Riwayat</strong>.</div>';
+          html += '<div class="card text-center text-muted">Belum ada tagihan atau order aktif.</div>';
           return html;
         }
 
@@ -2362,14 +2265,14 @@
               '<span style="font-size:13px;font-weight:900;color:var(--danger);">' + formatRupiah(remBill) + '</span></div>'
             ) : '') +
             '<div class="row-center">' +
-            '<button type="button" class="btn ' + (isPaid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">' +
+            '<button type="button" class="btn ' + (isPaid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay('' + ord.id + '')">' +
             (isPaid ? 'Ubah Belum Lunas' : 'Tandai Lunas') + '</button>' +
             (ord.deliveryType === 'ambil_sendiri' ? (
-              '<button type="button" class="btn ' + (ord.pickupStatus === 'sudah_diambil' ? 'btn-outline' : 'btn-purple') + '" style="flex:1;" onclick="window.confirmTogglePickup(\'' + ord.id + '\')">' +
+              '<button type="button" class="btn ' + (ord.pickupStatus === 'sudah_diambil' ? 'btn-outline' : 'btn-purple') + '" style="flex:1;" onclick="window.confirmTogglePickup('' + ord.id + '')">' +
               (ord.pickupStatus === 'sudah_diambil' ? 'Sudah Diambil' : 'Tandai Diambil') + '</button>'
             ) : '') +
             (!isPaid && ord.phone ? (
-              '<button type="button" class="btn btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'tagihan\')">Chat WA</button>'
+              '<button type="button" class="btn btn-wa" onclick="window.openOrderWa('' + ord.id + '', 'tagihan')">Chat WA</button>'
             ) : '') +
             '</div></article>';
         }
@@ -2438,7 +2341,7 @@
         var filterBtns = '';
         for (i = 0; i < filters.length; i++) {
           var fl = filters[i];
-          filterBtns += '<button type="button" class="filter-chip ' + (state.historyFilter === fl.id ? 'active' : '') + '" onclick="window.setHistFilter(\'' + fl.id + '\')">' + fl.label + '</button>';
+          filterBtns += '<button type="button" class="filter-chip ' + (state.historyFilter === fl.id ? 'active' : '') + '" onclick="window.setHistFilter('' + fl.id + '')">' + fl.label + '</button>';
         }
 
         var html =
@@ -2450,7 +2353,7 @@
           '</div>';
 
         if (groups.length === 0) {
-          html += '<div class="card text-center text-muted">Tidak ada riwayat pada filter ini.</div>';
+          html += '<div class="card text-center text-muted">Belum ada riwayat pada filter ini.</div>';
           return html;
         }
 
@@ -2487,9 +2390,9 @@
             '<div class="stack-sm">' + detailRows + '</div>' +
             (ord ? (
               '<div class="row-center" style="margin-top:4px;">' +
-              '<button type="button" class="btn btn-sm ' + (paid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">' +
+              '<button type="button" class="btn btn-sm ' + (paid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay('' + ord.id + '')">' +
               (paid ? 'Ubah Belum Lunas' : 'Tandai Lunas') + '</button>' +
-              (!paid && ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'riwayat\')">Chat WA</button>' : '') +
+              (!paid && ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa('' + ord.id + '', 'riwayat')">Chat WA</button>' : '') +
               '</div>'
             ) : '') +
             '</article>';
@@ -2531,7 +2434,7 @@
           ) : '') +
           '<div class="grid-2">' +
           '<button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button>' +
-          '<button type="button" class="btn btn-emerald btn-lg" onclick="window.confirmFinish(\'' + del.id + '\', ' + isLast + ')">Ya, Selesai</button>' +
+          '<button type="button" class="btn btn-emerald btn-lg" onclick="window.confirmFinish('' + del.id + '', ' + isLast + ')">Ya, Selesai</button>' +
           '</div></div>'
         );
       };
@@ -2572,7 +2475,7 @@
             '<div class="stack-md text-center">' +
             '<div class="title-md">Pengingat Penagihan</div>' +
             '<div class="text-muted">Pengantaran untuk <strong>' + escapeHtml(ord.customerName) + '</strong> telah selesai. Sisa tagihan: <strong class="text-danger">' + formatRupiah(rem) + '</strong>.</div>' +
-            (ord.phone ? '<button type="button" class="btn btn-wa btn-block btn-lg" onclick="window.openOrderWa(\'' + ord.id + '\', \'finish\'); window.closeModal();">Tagih via WhatsApp</button>' : '') +
+            (ord.phone ? '<button type="button" class="btn btn-wa btn-block btn-lg" onclick="window.openOrderWa('' + ord.id + '', 'finish'); window.closeModal();">Tagih via WhatsApp</button>' : '') +
             '<button type="button" class="btn btn-light btn-block" onclick="window.closeModal()">Tutup</button></div>'
           );
         } else {
@@ -2603,7 +2506,7 @@
           '</div>' +
           '<div class="grid-2">' +
           '<button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button>' +
-          '<button type="button" class="btn btn-warning btn-lg" onclick="window.confirmPostpone(\'' + del.id + '\')">Ya, Yakin Tunda</button>' +
+          '<button type="button" class="btn btn-warning btn-lg" onclick="window.confirmPostpone('' + del.id + '')">Ya, Yakin Tunda</button>' +
           '</div></div>'
         );
       };
@@ -2657,7 +2560,7 @@
             '<div class="title-sm">' + escapeHtml(ord.customerName) + '</div>' +
             '<div class="text-soft">' + formatTanggal(d.scheduledDate) + ' • ' + formatNumber(d.qty) + ' pcs</div>' +
             '<div class="row-center"><input id="pullAmt_' + d.id + '" class="form-input" style="width:110px;padding:7px 10px;" type="number" min="1" max="' + maxPull + '" value="' + maxPull + '" />' +
-            '<button type="button" class="btn btn-emerald" style="flex:1;" onclick="window.confirmPull(\'' + d.id + '\', \'' + target + '\', ' + maxPull + ')">Tarik Pcs</button></div></div>';
+            '<button type="button" class="btn btn-emerald" style="flex:1;" onclick="window.confirmPull('' + d.id + '', '' + target + '', ' + maxPull + ')">Tarik Pcs</button></div></div>';
         }
 
         openModal(
@@ -2707,7 +2610,7 @@
           '<div class="text-muted">Ubah status pembayaran <strong>' + escapeHtml(ord.customerName) + '</strong> menjadi <strong>' + (paid ? 'Belum Lunas' : 'Lunas') + '</strong>?</div>' +
           '<div class="grid-2">' +
           '<button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button>' +
-          '<button type="button" class="btn btn-navy btn-lg" onclick="window.applyTogglePay(\'' + ord.id + '\')">Ya, Ubah</button>' +
+          '<button type="button" class="btn btn-navy btn-lg" onclick="window.applyTogglePay('' + ord.id + '')">Ya, Ubah</button>' +
           '</div></div>'
         );
       };
@@ -2740,7 +2643,7 @@
           '<div class="text-muted">Ubah status pengambilan <strong>' + escapeHtml(ord.customerName) + '</strong> menjadi <strong>' + (done ? 'Belum Diambil' : 'Sudah Diambil') + '</strong>?</div>' +
           '<div class="grid-2">' +
           '<button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button>' +
-          '<button type="button" class="btn btn-purple btn-lg" onclick="window.applyTogglePickup(\'' + ord.id + '\')">Ya, Ubah</button>' +
+          '<button type="button" class="btn btn-purple btn-lg" onclick="window.applyTogglePickup('' + ord.id + '')">Ya, Ubah</button>' +
           '</div></div>'
         );
       };
@@ -2765,7 +2668,7 @@
       };
 
       // ============================================================
-      // PENGATURAN: BACKUP / RESTORE JSON / RESET
+      // PENGATURAN: BACKUP / RESTORE JSON / KOSONGKAN SEMUA DATA
       // ============================================================
       window.openSettingsModal = function () {
         var userEmail = (currentUser && currentUser.email) ? escapeHtml(currentUser.email) : '-';
@@ -2779,7 +2682,7 @@
           '<button type="button" class="btn btn-emerald btn-block btn-lg" onclick="window.copyBackupJson()">Salin Backup JSON</button>' +
           '<button type="button" class="btn btn-outline btn-block btn-lg" onclick="window.triggerRestore()">Restore dari File JSON</button>' +
           '<button type="button" class="btn btn-outline btn-block" onclick="window.openPasteRestore()">Paste JSON Manual</button>' +
-          '<button type="button" class="btn btn-danger-soft btn-block btn-lg" onclick="window.confirmReset()">Reset Data Contoh</button>' +
+          '<button type="button" class="btn btn-danger-soft btn-block btn-lg" onclick="window.confirmClearAll()">Kosongkan Semua Data</button>' +
           '<button type="button" class="btn btn-light btn-block btn-lg" style="color:var(--danger);border-color:var(--danger-border);" onclick="window.confirmLogout()">Keluar (Logout)</button>' +
           '</div></div>'
         );
@@ -2866,23 +2769,26 @@
         reader.readAsText(file);
       };
 
-      window.confirmReset = function () {
+      window.confirmClearAll = function () {
         openModal(
           '<div class="stack-md">' +
-          '<div class="title-md">Reset Data Contoh?</div>' +
-          '<div class="text-muted">Semua data saat ini akan diganti dengan data contoh awal.</div>' +
+          '<div class="title-md">Kosongkan Semua Data?</div>' +
+          '<div class="text-muted">Seluruh order, jadwal, dan riwayat di aplikasi ini maupun di cloud akan dihapus bersih menjadi kosong.</div>' +
           '<div class="grid-2">' +
           '<button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button>' +
-          '<button type="button" class="btn btn-navy btn-lg" onclick="window.applyReset()">Ya, Reset</button>' +
+          '<button type="button" class="btn btn-danger-soft btn-lg" onclick="window.applyClearAll()">Ya, Kosongkan</button>' +
           '</div></div>'
         );
       };
 
-      window.applyReset = function () {
-        seedSampleData();
+      window.applyClearAll = function () {
+        state.orders = [];
+        state.deliveries = [];
+        state.history = [];
+        saveData();
         window.closeModal();
         render();
-        showToast('Data contoh berhasil direset.', 'success');
+        showToast('Semua data berhasil dikosongkan.', 'success');
       };
 
       // ============================================================
