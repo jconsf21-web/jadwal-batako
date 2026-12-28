@@ -217,6 +217,75 @@
     .btn-light { background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); }
     .btn-outline { background: #fff; color: var(--text); border: 1px solid var(--border-strong); }
 
+    .expand-toggle-btn {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: #fff;
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .expand-toggle-btn.open {
+      background: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: var(--blue);
+    }
+    .expand-panel {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .expand-section-title {
+      font-size: 10px;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-soft);
+      margin-bottom: 2px;
+    }
+    .mini-trip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 8px;
+    }
+    .mini-trip-row.done {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald-dark);
+    }
+    .mini-trip-row.pending {
+      background: var(--blue-soft);
+      border: 1px solid var(--blue-border);
+      color: #1e40af;
+    }
+    .info-notice {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald-dark);
+      border-radius: 12px;
+      padding: 9px 11px;
+      font-size: 11.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
     .form-group { display: flex; flex-direction: column; gap: 4px; }
     .form-label { font-size: 12px; font-weight: 800; color: var(--text); }
     .form-input, .form-textarea, .form-select {
@@ -591,13 +660,14 @@
         activeTab: 'jadwal',
         orderFilter: 'semua',
         orderSearch: '',
+        expandedOrderIds: {},
         historyFilter: 'semua',
         calendarYear: nowInit.getFullYear(),
         calendarMonth: nowInit.getMonth(),
         selectedCalendarDate: '',
         inputDraft: {
           customerName: '', phone: '', address: '', deliveryType: 'diantar',
-          startDate: '', totalQty: 500, chunkSize: 250, pricePerPcs: 2500,
+          startDate: '', totalQty: 500, chunkSize: 250, chunkMode: 'preset', pricePerPcs: 2500,
           payStatus: 'dp', payMethod: 'cash', dpAmount: 0
         },
         orders: [],
@@ -644,6 +714,14 @@
         if (!dateStr) return '-';
         var d = parseDateStr(dateStr);
         return NAMA_HARI[d.getDay()] + ', ' + d.getDate() + ' ' + NAMA_BULAN_SHORT[d.getMonth()] + ' ' + d.getFullYear();
+      }
+
+      function formatDateTimeShort(iso) {
+        if (!iso) return '-';
+        var dt = new Date(iso);
+        var hh = String(dt.getHours()); if (hh.length < 2) hh = '0' + hh;
+        var mm = String(dt.getMinutes()); if (mm.length < 2) mm = '0' + mm;
+        return dt.getDate() + ' ' + NAMA_BULAN_SHORT[dt.getMonth()] + ' ' + dt.getFullYear() + ' • ' + hh + ':' + mm;
       }
 
       function formatNumber(n) {
@@ -712,6 +790,10 @@
         return diff > 0 ? diff : 0;
       }
 
+      function isOrderPaid(order) {
+        return !!order && (order.payStatus === 'lunas' || getRemainingBill(order) === 0);
+      }
+
       function isOrderFinished(order) {
         if (!order) return false;
         if (order.deliveryType === 'ambil_sendiri') return order.pickupStatus === 'sudah_diambil';
@@ -729,6 +811,18 @@
           if (state.history[i].orderId === order.id) sum += Number(state.history[i].qty || 0);
         }
         return sum;
+      }
+
+      function getOrderHistoryItems(orderId) {
+        return state.history
+          .filter(function (h) { return h.orderId === orderId; })
+          .sort(function (a, b) { return new Date(b.deliveredAt) - new Date(a.deliveredAt); });
+      }
+
+      function getOrderPendingItems(orderId) {
+        return state.deliveries
+          .filter(function (d) { return d.orderId === orderId; })
+          .sort(function (a, b) { return a.scheduledDate.localeCompare(b.scheduledDate); });
       }
 
       function getOrderPendingCount(orderId) {
@@ -1032,7 +1126,10 @@
       }
 
       function computeSchedulePreview(orderId, totalQty, chunkSize, startDate) {
-        var result = [], rem = Number(totalQty || 0), sz = Number(chunkSize || 250);
+        var rem = Number(totalQty || 0);
+        var sz = Math.floor(Number(chunkSize || 0));
+        if (rem <= 0 || sz <= 0 || sz > MAX_DAILY_CAPACITY) return [];
+        var result = [];
         var cursor = nextWorkDay(startDate || getTodayStr()), tempLoad = {}, tempOrderDates = {};
         while (rem > 0 && result.length < 100) {
           var qty = Math.min(sz, rem), guard = 0, slot = cursor;
@@ -1106,19 +1203,21 @@
           if (tab === state.activeTab) btn.classList.add('active');
           else btn.classList.remove('active');
         }
-        var unpaidCount = 0;
+        var unpaidFinishedCount = 0;
+        var activeOrderCount = 0;
         for (var j = 0; j < state.orders.length; j++) {
           var o = state.orders[j];
-          if (isOrderFinished(o) && getRemainingBill(o) > 0) unpaidCount++;
+          if (!isOrderPaid(o)) activeOrderCount++;
+          if (isOrderFinished(o) && getRemainingBill(o) > 0) unpaidFinishedCount++;
         }
         var badge = document.getElementById('unpaidBadge');
         if (badge) {
-          if (unpaidCount > 0) { badge.textContent = String(unpaidCount); badge.classList.remove('hidden'); }
+          if (unpaidFinishedCount > 0) { badge.textContent = String(unpaidFinishedCount); badge.classList.remove('hidden'); }
           else badge.classList.add('hidden');
         }
         var orderBadge = document.getElementById('orderCountBadge');
         if (orderBadge) {
-          if (state.orders.length > 0) { orderBadge.textContent = String(state.orders.length); orderBadge.classList.remove('hidden'); }
+          if (activeOrderCount > 0) { orderBadge.textContent = String(activeOrderCount); orderBadge.classList.remove('hidden'); }
           else orderBadge.classList.add('hidden');
         }
         var hdr = document.getElementById('headerDateText');
@@ -1202,12 +1301,12 @@
             html += '<div class="stack-sm">';
             for (var j = 0; j < items.length; j++) {
               var del = items[j], ord = getOrderById(del.orderId); if (!ord) continue;
-              var isPaid = ord.payStatus === 'lunas' || getRemainingBill(ord) === 0;
+              var paid = isOrderPaid(ord);
               html +=
                 '<article class="card-sub stack-sm">' +
                 '<div class="row-between"><div style="min-width:0;">' +
                 '<div class="row-center"><span class="title-sm">' + escapeHtml(ord.customerName) + '</span>' +
-                '<span class="badge ' + (isPaid ? 'badge-emerald' : 'badge-warning') + '">' + (isPaid ? 'Lunas' : 'Belum Lunas') + '</span></div>' +
+                '<span class="badge ' + (paid ? 'badge-emerald' : 'badge-warning') + '">' + (paid ? 'Lunas' : 'Belum Lunas') + '</span></div>' +
                 '<div class="text-muted" style="margin-top:2px;">' + escapeHtml(ord.address || '-') + '</div>' +
                 (ord.phone ? '<div class="text-soft">WA: ' + escapeHtml(ord.phone) + '</div>' : '') +
                 '</div><div class="text-right" style="flex-shrink:0;">' +
@@ -1238,25 +1337,87 @@
 
       window.setOrderFilter = function (f) { state.orderFilter = f; render(); };
       window.setOrderSearch = function (val) { state.orderSearch = String(val || ''); render(); };
+      window.toggleOrderExpand = function (orderId) {
+        if (state.expandedOrderIds[orderId]) delete state.expandedOrderIds[orderId];
+        else state.expandedOrderIds[orderId] = true;
+        render();
+      };
+
+      function buildOrderExpandHtml(ord) {
+        var isExpanded = !!state.expandedOrderIds[ord.id];
+        var doneItems = getOrderHistoryItems(ord.id);
+        var pendingItems = getOrderPendingItems(ord.id);
+        var doneQty = getOrderDeliveredQty(ord);
+
+        var html =
+          '<button type="button" class="expand-toggle-btn ' + (isExpanded ? 'open' : '') + '" onclick="window.toggleOrderExpand(\'' + ord.id + '\')">' +
+          '<span>' + (isExpanded ? '▲ Tutup Detail Selesai &amp; Jadwal' : '▼ Lihat Selesai &amp; Jadwal') + '</span>' +
+          '<span>' + doneItems.length + ' selesai • ' + pendingItems.length + ' sisa</span>' +
+          '</button>';
+
+        if (!isExpanded) return html;
+
+        html += '<div class="expand-panel">';
+
+        html += '<div><div class="expand-section-title">Sudah Selesai (' + doneItems.length + 'x • ' + formatNumber(doneQty) + ' pcs)</div>';
+        if (doneItems.length === 0) {
+          html += '<div class="text-soft" style="font-size:11px;">Belum ada trip yang diselesaikan.</div>';
+        } else {
+          html += '<div class="stack-sm">';
+          for (var i = 0; i < doneItems.length; i++) {
+            var h = doneItems[i];
+            html +=
+              '<div class="mini-trip-row done">' +
+              '<div><div style="font-weight:800;">✓ ' + formatDateTimeShort(h.deliveredAt) + '</div>' +
+              '<div style="font-size:10px;opacity:0.85;">' + escapeHtml(h.note || 'Diantar') + '</div></div>' +
+              '<strong>' + formatNumber(h.qty) + ' pcs</strong>' +
+              '</div>';
+          }
+          html += '</div>';
+        }
+        html += '</div>';
+
+        html += '<div class="divider"></div>';
+        html += '<div><div class="expand-section-title">Jadwal Berikutnya (' + pendingItems.length + ' trip)</div>';
+        if (pendingItems.length === 0) {
+          html += '<div class="text-soft" style="font-size:11px;">Semua trip sudah selesai diantar.</div>';
+        } else {
+          html += '<div class="stack-sm">';
+          for (var j = 0; j < pendingItems.length; j++) {
+            var p = pendingItems[j];
+            html +=
+              '<div class="mini-trip-row pending">' +
+              '<div><div style="font-weight:800;">• ' + formatTanggal(p.scheduledDate) + '</div>' +
+              '<div style="font-size:10px;opacity:0.85;">Trip ' + p.tripIndex + '/' + p.totalTrips + '</div></div>' +
+              '<strong>' + formatNumber(p.qty) + ' pcs</strong>' +
+              '</div>';
+          }
+          html += '</div>';
+        }
+        html += '</div></div>';
+        return html;
+      }
 
       function renderOrderanTab() {
-        var total = state.orders.length, berjalan = 0, selesai = 0, belumLunas = 0, i;
+        var activeOrders = [];
+        var berjalan = 0, selesaiBlmLunas = 0, lunasCount = 0, i;
         for (i = 0; i < state.orders.length; i++) {
           var ox = state.orders[i];
-          var finX = isOrderFinished(ox);
-          var paidX = ox.payStatus === 'lunas' || getRemainingBill(ox) === 0;
-          if (finX) selesai++; else berjalan++;
-          if (!paidX) belumLunas++;
+          if (isOrderPaid(ox)) {
+            lunasCount++;
+            continue;
+          }
+          activeOrders.push(ox);
+          if (isOrderFinished(ox)) selesaiBlmLunas++;
+          else berjalan++;
         }
 
+        var totalAktif = activeOrders.length;
         var q = String(state.orderSearch || '').trim().toLowerCase();
-        var filtered = state.orders.filter(function (o) {
+        var filtered = activeOrders.filter(function (o) {
           var fin = isOrderFinished(o);
-          var paid = o.payStatus === 'lunas' || getRemainingBill(o) === 0;
           if (state.orderFilter === 'berjalan' && fin) return false;
           if (state.orderFilter === 'selesai' && !fin) return false;
-          if (state.orderFilter === 'belum_lunas' && paid) return false;
-          if (state.orderFilter === 'lunas' && !paid) return false;
           if (q) {
             var hay = (String(o.customerName || '') + ' ' + String(o.phone || '') + ' ' + String(o.address || '')).toLowerCase();
             if (hay.indexOf(q) === -1) return false;
@@ -1265,11 +1426,9 @@
         });
 
         var filters = [
-          { id: 'semua', label: 'Semua (' + total + ')' },
+          { id: 'semua', label: 'Semua (' + totalAktif + ')' },
           { id: 'berjalan', label: 'Berjalan (' + berjalan + ')' },
-          { id: 'selesai', label: 'Selesai (' + selesai + ')' },
-          { id: 'belum_lunas', label: 'Belum Lunas (' + belumLunas + ')' },
-          { id: 'lunas', label: 'Lunas (' + (total - belumLunas) + ')' }
+          { id: 'selesai', label: 'Selesai Blm Lunas (' + selesaiBlmLunas + ')' }
         ];
         var filterBtns = '';
         for (i = 0; i < filters.length; i++) {
@@ -1278,27 +1437,31 @@
         }
 
         var html =
-          '<div class="grid-4">' +
-          '<div class="stat-box"><div class="stat-label">Total</div><div class="stat-val">' + total + '</div></div>' +
+          '<div class="grid-3">' +
+          '<div class="stat-box"><div class="stat-label">Aktif</div><div class="stat-val">' + totalAktif + '</div></div>' +
           '<div class="stat-box"><div class="stat-label">Berjalan</div><div class="stat-val" style="color:var(--blue);">' + berjalan + '</div></div>' +
-          '<div class="stat-box"><div class="stat-label">Selesai</div><div class="stat-val text-success">' + selesai + '</div></div>' +
-          '<div class="stat-box"><div class="stat-label">Blm Lunas</div><div class="stat-val text-danger">' + belumLunas + '</div></div>' +
+          '<div class="stat-box"><div class="stat-label">Blm Lunas</div><div class="stat-val text-danger">' + selesaiBlmLunas + '</div></div>' +
           '</div>' +
+          (lunasCount > 0 ? (
+            '<div class="info-notice">' +
+            '<span>✓ ' + lunasCount + ' order Lunas dipindahkan ke Riwayat</span>' +
+            '<button type="button" class="btn btn-sm btn-emerald" onclick="window.switchTab(\'riwayat\')">Lihat</button>' +
+            '</div>'
+          ) : '') +
           '<div class="form-group">' +
           '<input class="form-input" type="search" value="' + escapeHtml(state.orderSearch) + '" oninput="window.setOrderSearch(this.value)" placeholder="Cari nama, nomor WA, atau alamat..." />' +
           '</div>' +
           '<div class="filter-scroll">' + filterBtns + '</div>' +
-          '<div class="section-label">Daftar Semua Orderan (' + filtered.length + ')</div>';
+          '<div class="section-label">Orderan Aktif / Belum Lunas (' + filtered.length + ')</div>';
 
         if (filtered.length === 0) {
-          return html + '<div class="card text-center text-muted">' + (total === 0 ? 'Belum ada orderan masuk.' : 'Tidak ada orderan yang cocok dengan filter/pencarian.') + '</div>';
+          return html + '<div class="card text-center text-muted">' + (totalAktif === 0 ? 'Semua order sudah lunas atau belum ada orderan.' : 'Tidak ada orderan yang cocok dengan filter/pencarian.') + '</div>';
         }
 
         for (i = 0; i < filtered.length; i++) {
           var ord = filtered[i];
           var isFin = isOrderFinished(ord);
           var rem = getRemainingBill(ord);
-          var isPaid = ord.payStatus === 'lunas' || rem === 0;
           var deliveredQty = getOrderDeliveredQty(ord);
           var pct = ord.totalQty > 0 ? Math.min(100, Math.round((deliveredQty / ord.totalQty) * 100)) : 0;
           var pendingTrips = getOrderPendingCount(ord.id);
@@ -1326,18 +1489,19 @@
             '<div class="card-sub stack-sm" style="padding:8px 10px;">' +
             '<div class="row-between" style="font-size:12px;">' +
             '<span>Progres: <strong>' + formatNumber(deliveredQty) + ' / ' + formatNumber(ord.totalQty) + ' pcs</strong></span>' +
-            '<span class="badge ' + (isPaid ? 'badge-emerald' : 'badge-warning') + '">' + (isPaid ? 'Lunas' : 'Belum Lunas') + '</span>' +
+            '<span class="badge badge-warning">Belum Lunas</span>' +
             '</div>' +
             '<div class="progress-track" style="margin-top:2px;height:6px;"><div class="progress-fill" style="width:' + pct + '%;background:' + (isFin ? '#059669' : '#2563eb') + ';"></div></div>' +
             '<div class="row-between" style="font-size:11px;">' +
             '<span class="text-soft">Total: <strong style="color:var(--text);">' + formatRupiah(ord.totalPrice) + '</strong></span>' +
-            (isPaid ? '<span class="text-success" style="font-weight:800;">✓ Lunas</span>' : '<span class="text-danger" style="font-weight:800;">Sisa: ' + formatRupiah(rem) + '</span>') +
+            '<span class="text-danger" style="font-weight:800;">Sisa: ' + formatRupiah(rem) + '</span>' +
             '</div>' +
             '</div>' +
+            (!isFin && ord.deliveryType === 'diantar' ? buildOrderExpandHtml(ord) : '') +
             '<div class="row-center">' +
-            '<button type="button" class="btn btn-sm ' + (isPaid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">' + (isPaid ? 'Set Blm Lunas' : 'Tandai Lunas') + '</button>' +
+            '<button type="button" class="btn btn-sm btn-emerald" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">Tandai Lunas</button>' +
             (ord.deliveryType === 'ambil_sendiri' ? '<button type="button" class="btn btn-sm ' + (ord.pickupStatus === 'sudah_diambil' ? 'btn-outline' : 'btn-purple') + '" style="flex:1;" onclick="window.confirmTogglePickup(\'' + ord.id + '\')">' + (ord.pickupStatus === 'sudah_diambil' ? 'Batal Ambil' : 'Diambil') + '</button>' : '') +
-            (!isPaid && ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'tagihan\')">WA</button>' : '') +
+            (ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'tagihan\')">WA</button>' : '') +
             '<button type="button" class="btn btn-sm btn-danger-soft" onclick="window.confirmDeleteOrder(\'' + ord.id + '\')">Hapus</button>' +
             '</div>' +
             '</article>';
@@ -1384,9 +1548,9 @@
           detailHtml = '<div class="stack-sm">';
           for (i = 0; i < selStats.pendingItems.length; i++) {
             var d = selStats.pendingItems[i], ord = getOrderById(d.orderId); if (!ord) continue;
-            var isPaid = ord.payStatus === 'lunas' || getRemainingBill(ord) === 0;
+            var paid = isOrderPaid(ord);
             detailHtml += '<div class="card-sub row-between"><div><div class="title-sm">' + escapeHtml(ord.customerName) + '</div>' +
-              '<div class="text-soft">Trip ' + d.tripIndex + '/' + d.totalTrips + ' • ' + (isPaid ? 'Lunas' : 'Belum Lunas') + '</div></div>' +
+              '<div class="text-soft">Trip ' + d.tripIndex + '/' + d.totalTrips + ' • ' + (paid ? 'Lunas' : 'Belum Lunas') + '</div></div>' +
               '<div class="text-qty">' + formatNumber(d.qty) + ' pcs</div></div>';
           }
           detailHtml += '</div>';
@@ -1423,21 +1587,56 @@
         if (rerender) render(); else refreshInputPreview();
       };
 
+      window.selectPresetChunk = function (sz) {
+        state.inputDraft.chunkMode = 'preset';
+        state.inputDraft.chunkSize = sz;
+        render();
+      };
+
+      window.selectCustomChunkMode = function () {
+        state.inputDraft.chunkMode = 'custom';
+        if (!state.inputDraft.chunkSize || state.inputDraft.chunkSize <= 0) {
+          state.inputDraft.chunkSize = 250;
+        }
+        render();
+        setTimeout(function () {
+          var inp = document.getElementById('customChunkInput');
+          if (inp) { inp.focus(); inp.select(); }
+        }, 0);
+      };
+
+      window.setCustomChunk = function (val) {
+        state.inputDraft.chunkMode = 'custom';
+        state.inputDraft.chunkSize = val === '' ? 0 : Math.floor(Number(val));
+        refreshInputPreview();
+      };
+
+      function buildSchedulePreviewHtml(d) {
+        var sz = Math.floor(Number(d.chunkSize || 0));
+        if (sz <= 0) {
+          return '<div class="text-danger" style="font-size:11px;font-weight:700;">Jumlah per trip harus lebih dari 0 pcs.</div>';
+        }
+        if (sz > MAX_DAILY_CAPACITY) {
+          return '<div class="text-danger" style="font-size:11px;font-weight:700;">Maksimal ' + formatNumber(MAX_DAILY_CAPACITY) + ' pcs/trip (sesuai kuota harian).</div>';
+        }
+        var plan = computeSchedulePreview('__new__', d.totalQty, sz, d.startDate);
+        if (plan.length === 0) {
+          return '<div class="text-soft">Masukkan jumlah batako untuk melihat pembagian jadwal.</div>';
+        }
+        var rows = '';
+        for (var i = 0; i < plan.length; i++) {
+          rows += '<div class="row-between" style="font-size:11px;padding:3px 0;"><span>Trip ' + (i + 1) + ': <strong>' + formatTanggal(plan[i].date) + '</strong></span><strong style="color:#047857;">' + formatNumber(plan[i].qty) + ' pcs</strong></div>';
+        }
+        return rows;
+      }
+
       function refreshInputPreview() {
         var d = state.inputDraft;
         var elTot = document.getElementById('liveTotalPrice');
         if (elTot) elTot.textContent = formatRupiah(Math.max(0, Number(d.totalQty || 0) * Number(d.pricePerPcs || 0)));
         var elPrev = document.getElementById('liveSchedulePreview');
         if (elPrev && d.deliveryType === 'diantar') {
-          var plan = computeSchedulePreview('__new__', d.totalQty, d.chunkSize, d.startDate);
-          if (plan.length === 0) elPrev.innerHTML = '<div class="text-soft">Masukkan jumlah batako untuk melihat pembagian jadwal.</div>';
-          else {
-            var rows = '';
-            for (var i = 0; i < plan.length; i++) {
-              rows += '<div class="row-between" style="font-size:11px;padding:3px 0;"><span>Trip ' + (i + 1) + ': <strong>' + formatTanggal(plan[i].date) + '</strong></span><strong style="color:#047857;">' + formatNumber(plan[i].qty) + ' pcs</strong></div>';
-            }
-            elPrev.innerHTML = rows;
-          }
+          elPrev.innerHTML = buildSchedulePreviewHtml(d);
         }
       }
 
@@ -1445,16 +1644,16 @@
         var d = state.inputDraft;
         if (!d.startDate) d.startDate = nextWorkDay(getTodayStr());
         var total = Math.max(0, Number(d.totalQty || 0) * Number(d.pricePerPcs || 0));
-        var plan = d.deliveryType === 'diantar' ? computeSchedulePreview('__new__', d.totalQty, d.chunkSize, d.startDate) : [];
-        var planHtml = '';
-        for (var i = 0; i < plan.length; i++) {
-          planHtml += '<div class="row-between" style="font-size:11px;padding:3px 0;"><span>Trip ' + (i + 1) + ': <strong>' + formatTanggal(plan[i].date) + '</strong></span><strong style="color:#047857;">' + formatNumber(plan[i].qty) + ' pcs</strong></div>';
-        }
+        var planHtml = d.deliveryType === 'diantar' ? buildSchedulePreviewHtml(d) : '';
         var sizes = [125, 250, 500], sizeBtns = '';
+        var isCustom = d.chunkMode === 'custom' || sizes.indexOf(Number(d.chunkSize)) === -1;
         for (var s = 0; s < sizes.length; s++) {
           var sz = sizes[s];
-          sizeBtns += '<button type="button" class="choice-btn ' + (Number(d.chunkSize) === sz ? 'active' : '') + '" onclick="window.setDraft(\'chunkSize\', ' + sz + ', true)">' + sz + ' pcs</button>';
+          var isActive = !isCustom && Number(d.chunkSize) === sz;
+          sizeBtns += '<button type="button" class="choice-btn ' + (isActive ? 'active' : '') + '" onclick="window.selectPresetChunk(' + sz + ')">' + sz + '</button>';
         }
+        sizeBtns += '<button type="button" class="choice-btn ' + (isCustom ? 'active' : '') + '" onclick="window.selectCustomChunkMode()">Custom</button>';
+
         return '<form class="card stack-lg" onsubmit="window.submitNewOrder(event)">' +
           '<div class="row-between"><div class="title-md">Input Order Baru</div><span class="badge badge-emerald">Auto-Schedule</span></div>' +
           '<div class="segmented">' +
@@ -1472,7 +1671,14 @@
           '</div>' +
           (d.deliveryType === 'diantar' ? (
             '<div class="card-sub stack-md" style="background:var(--emerald-soft);border-color:var(--emerald-border);">' +
-            '<div class="form-group"><label class="form-label">Pcs per Pengantaran (Trip)</label><div class="grid-3">' + sizeBtns + '</div></div>' +
+            '<div class="form-group"><label class="form-label">Pcs per Pengantaran (Trip)</label><div class="grid-4">' + sizeBtns + '</div>' +
+            (isCustom ? (
+              '<div style="margin-top:6px;">' +
+              '<input id="customChunkInput" class="form-input" type="number" min="1" max="' + MAX_DAILY_CAPACITY + '" value="' + (d.chunkSize > 0 ? d.chunkSize : '') + '" oninput="window.setCustomChunk(this.value)" placeholder="Masukkan jumlah custom (contoh: 300)" />' +
+              '<div class="form-hint" style="margin-top:3px;">Isi 1 – 1.250 pcs per trip (sesuai kapasitas harian).</div>' +
+              '</div>'
+            ) : '') +
+            '</div>' +
             '<div class="form-group"><div class="row-between"><label class="form-label">Tanggal Mulai Antar *</label>' +
             '<button type="button" style="font-size:11px;font-weight:800;color:var(--emerald-dark);" onclick="window.switchTab(\'kalender\')">Pilih dari Kalender</button></div>' +
             '<input class="form-input" type="date" required value="' + d.startDate + '" onchange="window.setDraft(\'startDate\', this.value, false)" /></div>' +
@@ -1498,13 +1704,18 @@
         e.preventDefault();
         var d = state.inputDraft, name = String(d.customerName || '').trim(), qty = Number(d.totalQty || 0), price = Number(d.pricePerPcs || 0);
         if (!name || qty <= 0) { showToast('Lengkapi nama customer dan jumlah batako.', 'error'); return; }
+        var chunkSize = Math.floor(Number(d.chunkSize || 0));
+        if (d.deliveryType === 'diantar') {
+          if (chunkSize <= 0) { showToast('Jumlah pengantaran per trip harus lebih dari 0 pcs.', 'error'); return; }
+          if (chunkSize > MAX_DAILY_CAPACITY) { showToast('Jumlah per trip maksimal ' + formatNumber(MAX_DAILY_CAPACITY) + ' pcs.', 'error'); return; }
+        }
         var totalPrice = qty * price;
         var paid = d.payStatus === 'lunas' ? totalPrice : Math.min(totalPrice, Math.max(0, Number(d.dpAmount || 0)));
         var ordId = uid('ord');
         var order = {
           id: ordId, customerName: name, phone: String(d.phone || '').trim(), address: String(d.address || '').trim(),
           deliveryType: d.deliveryType, totalQty: qty,
-          chunkSize: d.deliveryType === 'diantar' ? Number(d.chunkSize || 250) : qty,
+          chunkSize: d.deliveryType === 'diantar' ? chunkSize : qty,
           startDate: d.startDate || nextWorkDay(getTodayStr()), pricePerPcs: price, totalPrice: totalPrice,
           paidAmount: paid, payStatus: (paid >= totalPrice && totalPrice > 0) ? 'lunas' : d.payStatus,
           payMethod: d.payMethod, pickupStatus: d.deliveryType === 'ambil_sendiri' ? 'belum_diambil' : null,
@@ -1519,8 +1730,8 @@
           showToast('Order disimpan & dijadwalkan otomatis!', 'success');
         } else { showToast('Order Ambil Sendiri tercatat.', 'success'); }
         saveData();
-        state.inputDraft = { customerName: '', phone: '', address: '', deliveryType: 'diantar', startDate: nextWorkDay(getTodayStr()), totalQty: 500, chunkSize: 250, pricePerPcs: price || 2500, payStatus: 'dp', payMethod: 'cash', dpAmount: 0 };
-        window.switchTab(order.deliveryType === 'diantar' ? 'jadwal' : 'orderan');
+        state.inputDraft = { customerName: '', phone: '', address: '', deliveryType: 'diantar', startDate: nextWorkDay(getTodayStr()), totalQty: 500, chunkSize: 250, chunkMode: 'preset', pricePerPcs: price || 2500, payStatus: 'dp', payMethod: 'cash', dpAmount: 0 };
+        window.switchTab(order.deliveryType === 'diantar' ? 'jadwal' : (isOrderPaid(order) ? 'riwayat' : 'orderan'));
       };
 
       function renderTagihanTab() {
@@ -1530,28 +1741,28 @@
         for (i = 0; i < state.orders.length; i++) {
           var o = state.orders[i];
           if (o.deliveryType === 'ambil_sendiri' && o.pickupStatus === 'sudah_diambil') stockAmbil += Number(o.totalQty || 0);
-          var fin = isOrderFinished(o), rem = getRemainingBill(o), paid = o.payStatus === 'lunas' || rem === 0;
+          var fin = isOrderFinished(o), rem = getRemainingBill(o), paid = isOrderPaid(o);
           if (fin) totalPiutang += rem;
-          if (!(fin && paid)) activeList.push(o);
+          if (!paid) activeList.push(o);
         }
         var html = '<div class="grid-2">' +
           '<div class="card-dark"><div class="hero-kicker" style="color:#94a3b8;">Total Stok Keluar</div><div class="hero-value">' + formatNumber(stockDiantar + stockAmbil) + ' <small>pcs</small></div><div class="hero-sub">Antar ' + formatNumber(stockDiantar) + ' • Ambil ' + formatNumber(stockAmbil) + '</div></div>' +
           '<div class="card"><div class="stat-label" style="text-align:left;">Piutang Belum Lunas</div><div class="title-md text-danger" style="margin-top:4px;">' + formatRupiah(totalPiutang) + '</div><div class="text-soft" style="margin-top:4px;">Order selesai belum lunas</div></div>' +
-          '</div><div class="section-label">Daftar Tagihan & Order Aktif</div>';
+          '</div><div class="section-label">Daftar Tagihan &amp; Order Belum Lunas</div>';
 
-        if (activeList.length === 0) return html + '<div class="card text-center text-muted">Belum ada tagihan atau order aktif.</div>';
+        if (activeList.length === 0) return html + '<div class="card text-center text-muted">Belum ada tagihan atau order belum lunas.</div>';
         for (i = 0; i < activeList.length; i++) {
-          var ord = activeList[i], isFin = isOrderFinished(ord), remBill = getRemainingBill(ord), isPaid = ord.payStatus === 'lunas' || remBill === 0;
+          var ord = activeList[i], isFin = isOrderFinished(ord), remBill = getRemainingBill(ord);
           html += '<article class="card stack-sm">' +
             '<div class="row-between"><div><div class="row-center"><span class="title-sm">' + escapeHtml(ord.customerName) + '</span>' +
             '<span class="badge ' + (ord.deliveryType === 'diantar' ? 'badge-blue' : 'badge-purple') + '">' + (ord.deliveryType === 'diantar' ? 'Diantar' : 'Ambil Sendiri') + '</span></div>' +
             '<div class="text-soft" style="margin-top:2px;">' + formatNumber(ord.totalQty) + ' pcs • ' + formatRupiah(ord.totalPrice) + ' (' + String(ord.payMethod || 'cash').toUpperCase() + ')</div></div>' +
-            '<span class="badge ' + (isPaid ? 'badge-emerald' : 'badge-warning') + '">' + (isPaid ? 'Lunas' : 'Belum Lunas') + '</span></div>' +
-            (isFin && !isPaid ? '<div class="card-sub row-between" style="background:var(--warning-soft);border-color:var(--warning-border);padding:8px 10px;"><span style="font-size:12px;font-weight:700;color:#92400e;">Sisa Tagihan</span><span style="font-size:13px;font-weight:900;color:var(--danger);">' + formatRupiah(remBill) + '</span></div>' : '') +
+            '<span class="badge badge-warning">Belum Lunas</span></div>' +
+            (isFin ? '<div class="card-sub row-between" style="background:var(--warning-soft);border-color:var(--warning-border);padding:8px 10px;"><span style="font-size:12px;font-weight:700;color:#92400e;">Sisa Tagihan</span><span style="font-size:13px;font-weight:900;color:var(--danger);">' + formatRupiah(remBill) + '</span></div>' : '') +
             '<div class="row-center">' +
-            '<button type="button" class="btn btn-sm ' + (isPaid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">' + (isPaid ? 'Belum Lunas' : 'Tandai Lunas') + '</button>' +
+            '<button type="button" class="btn btn-sm btn-emerald" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">Tandai Lunas</button>' +
             (ord.deliveryType === 'ambil_sendiri' ? '<button type="button" class="btn btn-sm ' + (ord.pickupStatus === 'sudah_diambil' ? 'btn-outline' : 'btn-purple') + '" style="flex:1;" onclick="window.confirmTogglePickup(\'' + ord.id + '\')">' + (ord.pickupStatus === 'sudah_diambil' ? 'Sudah Diambil' : 'Tandai Diambil') + '</button>' : '') +
-            (!isPaid && ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'tagihan\')">WA</button>' : '') +
+            (ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'tagihan\')">WA</button>' : '') +
             '<button type="button" class="btn btn-sm btn-danger-soft" onclick="window.confirmDeleteOrder(\'' + ord.id + '\')">Hapus</button>' +
             '</div></article>';
         }
@@ -1560,21 +1771,22 @@
 
       window.setHistFilter = function (f) { state.historyFilter = f; render(); };
 
-      function getFilteredHistory() {
+      function isDateInHistoryFilter(isoStr) {
         var now = new Date(), todayStr = getTodayStr(), startWeek = new Date(now);
         startWeek.setDate(now.getDate() - (now.getDay() === 0 ? 6 : now.getDay() - 1));
         startWeek.setHours(0, 0, 0, 0);
-        return state.history.filter(function (h) {
-          var dt = new Date(h.deliveredAt);
-          if (state.historyFilter === 'hari_ini') return toDateStr(dt) === todayStr;
-          if (state.historyFilter === 'minggu_ini') return dt >= startWeek;
-          if (state.historyFilter === 'bulan_ini') return dt.getMonth() === now.getMonth() && dt.getFullYear() === now.getFullYear();
-          return true;
-        }).sort(function (a, b) { return new Date(b.deliveredAt) - new Date(a.deliveredAt); });
+        var dt = new Date(isoStr);
+        if (state.historyFilter === 'hari_ini') return toDateStr(dt) === todayStr;
+        if (state.historyFilter === 'minggu_ini') return dt >= startWeek;
+        if (state.historyFilter === 'bulan_ini') return dt.getMonth() === now.getMonth() && dt.getFullYear() === now.getFullYear();
+        return true;
       }
 
       function renderRiwayatTab() {
-        var list = getFilteredHistory(), totalQty = 0, groupMap = {}, groups = [], i;
+        var list = state.history.filter(function (h) { return isDateInHistoryFilter(h.deliveredAt); })
+          .sort(function (a, b) { return new Date(b.deliveredAt) - new Date(a.deliveredAt); });
+
+        var totalQty = 0, groupMap = {}, groups = [], i;
         for (i = 0; i < list.length; i++) {
           var h = list[i]; totalQty += Number(h.qty || 0);
           var key = h.orderId || ('name_' + String(h.customerName || '').toLowerCase());
@@ -1585,6 +1797,28 @@
           groupMap[key].totalQty += Number(h.qty || 0); groupMap[key].items.push(h);
           if (new Date(h.deliveredAt) > new Date(groupMap[key].latestAt)) groupMap[key].latestAt = h.deliveredAt;
         }
+
+        // Sertakan juga order yang sudah Lunas meskipun belum semua trip diantar
+        for (i = 0; i < state.orders.length; i++) {
+          var oPaid = state.orders[i];
+          if (!isOrderPaid(oPaid)) continue;
+          if (groupMap[oPaid.id]) continue;
+          var refDate = oPaid.paidAt || oPaid.createdAt || new Date().toISOString();
+          if (!isDateInHistoryFilter(refDate)) continue;
+          groupMap[oPaid.id] = {
+            key: oPaid.id,
+            orderId: oPaid.id,
+            customerName: oPaid.customerName,
+            phone: oPaid.phone,
+            totalQty: getOrderDeliveredQty(oPaid),
+            latestAt: refDate,
+            items: []
+          };
+          groups.push(groupMap[oPaid.id]);
+        }
+
+        groups.sort(function (a, b) { return new Date(b.latestAt) - new Date(a.latestAt); });
+
         var sisaTagihan = 0;
         for (i = 0; i < groups.length; i++) {
           if (groups[i].orderId) { var oc = getOrderById(groups[i].orderId); if (oc) sisaTagihan += getRemainingBill(oc); }
@@ -1602,17 +1836,29 @@
         if (groups.length === 0) return html + '<div class="card text-center text-muted">Belum ada riwayat pada filter ini.</div>';
         for (i = 0; i < groups.length; i++) {
           var g = groups[i], ord = g.orderId ? getOrderById(g.orderId) : null, rem = ord ? getRemainingBill(ord) : 0;
-          var paid = ord ? (ord.payStatus === 'lunas' || rem === 0) : (g.items[0].payStatusAtFinish === 'lunas');
+          var paid = ord ? isOrderPaid(ord) : (g.items.length > 0 && g.items[0].payStatusAtFinish === 'lunas');
+          var isFin = ord ? isOrderFinished(ord) : true;
+          var pendingTrips = ord ? getOrderPendingCount(ord.id) : 0;
           var dObj = new Date(g.latestAt), lastStr = dObj.getDate() + ' ' + NAMA_BULAN_SHORT[dObj.getMonth()] + ' ' + dObj.getFullYear(), detailRows = '';
-          for (var j = 0; j < g.items.length; j++) {
-            var it = g.items[j], dt = new Date(it.deliveredAt);
-            var hh = String(dt.getHours()); if (hh.length < 2) hh = '0' + hh;
-            var mm = String(dt.getMinutes()); if (mm.length < 2) mm = '0' + mm;
-            detailRows += '<div class="card-sub row-between" style="padding:7px 10px;font-size:11px;"><div><div style="font-weight:700;">' + dt.getDate() + ' ' + NAMA_BULAN_SHORT[dt.getMonth()] + ' ' + dt.getFullYear() + ' • ' + hh + ':' + mm + '</div><div class="text-soft">' + escapeHtml(it.note || (it.deliveryType === 'ambil_sendiri' ? 'Ambil sendiri' : 'Diantar')) + '</div></div><strong class="text-success">' + formatNumber(it.qty) + ' pcs</strong></div>';
+
+          if (g.items.length === 0) {
+            detailRows = '<div class="text-soft" style="font-size:11px;">Order sudah lunas • Belum ada trip selesai diantar.</div>';
+          } else {
+            for (var j = 0; j < g.items.length; j++) {
+              var it = g.items[j];
+              detailRows += '<div class="card-sub row-between" style="padding:7px 10px;font-size:11px;"><div><div style="font-weight:700;">' + formatDateTimeShort(it.deliveredAt) + '</div><div class="text-soft">' + escapeHtml(it.note || (it.deliveryType === 'ambil_sendiri' ? 'Ambil sendiri' : 'Diantar')) + '</div></div><strong class="text-success">' + formatNumber(it.qty) + ' pcs</strong></div>';
+            }
           }
+
+          var qtyLabel = (!isFin && ord)
+            ? (formatNumber(g.totalQty) + ' / ' + formatNumber(ord.totalQty) + ' pcs')
+            : (formatNumber(g.totalQty) + ' pcs');
+
           html += '<article class="card stack-sm">' +
-            '<div class="row-between"><div><div class="title-sm">' + escapeHtml(g.customerName) + '</div><div class="text-soft">' + g.items.length + 'x pengantaran • Terakhir ' + lastStr + '</div></div>' +
-            '<div class="text-right"><div class="title-sm text-success">' + formatNumber(g.totalQty) + ' pcs</div><span class="badge ' + (paid ? 'badge-emerald' : 'badge-warning') + '">' + (paid ? 'Lunas' : 'Belum Lunas') + '</span></div></div>' +
+            '<div class="row-between"><div><div class="row-center"><span class="title-sm">' + escapeHtml(g.customerName) + '</span>' +
+            (!isFin && paid ? '<span class="badge badge-blue">Lunas • ' + pendingTrips + ' trip sisa</span>' : '') +
+            '</div><div class="text-soft">' + g.items.length + 'x selesai • Terakhir ' + lastStr + '</div></div>' +
+            '<div class="text-right"><div class="title-sm text-success">' + qtyLabel + '</div><span class="badge ' + (paid ? 'badge-emerald' : 'badge-warning') + '">' + (paid ? 'Lunas' : 'Belum Lunas') + '</span></div></div>' +
             '<div class="divider"></div><div class="text-soft" style="font-size:10px;text-transform:uppercase;">Detail Pengantaran</div><div class="stack-sm">' + detailRows + '</div>' +
             (ord ? '<div class="row-center" style="margin-top:4px;"><button type="button" class="btn btn-sm ' + (paid ? 'btn-warning-outline' : 'btn-emerald') + '" style="flex:1;" onclick="window.confirmTogglePay(\'' + ord.id + '\')">' + (paid ? 'Ubah Belum Lunas' : 'Tandai Lunas') + '</button>' + (!paid && ord.phone ? '<button type="button" class="btn btn-sm btn-wa" onclick="window.openOrderWa(\'' + ord.id + '\', \'riwayat\')">Chat WA</button>' : '') + '</div>' : '') +
             '</article>';
@@ -1665,6 +1911,7 @@
         state.orders = state.orders.filter(function (o) { return o.id !== orderId; });
         state.deliveries = state.deliveries.filter(function (d) { return d.orderId !== orderId; });
         state.history = state.history.filter(function (h) { return h.orderId !== orderId; });
+        delete state.expandedOrderIds[orderId];
         saveData();
         window.closeModal();
         render();
@@ -1675,13 +1922,13 @@
         var del = state.deliveries.find(function (d) { return d.id === delId; }); if (!del) return;
         var ord = getOrderById(del.orderId); if (!ord) return;
         var isLast = state.deliveries.filter(function (d) { return d.orderId === ord.id; }).length === 1;
-        var paidNow = ord.payStatus === 'lunas' || getRemainingBill(ord) === 0;
+        var paidNow = isOrderPaid(ord);
         openModal('<div class="stack-md">' +
           '<div class="row-between"><div><span class="badge ' + (isLast ? 'badge-blue' : 'badge-emerald') + '">' + (isLast ? 'VERIFIKASI AKHIR' : 'KONFIRMASI SELESAI') + '</span>' +
           '<div class="title-md" style="margin-top:4px;">' + escapeHtml(ord.customerName) + '</div><div class="text-soft">' + formatNumber(del.qty) + ' pcs • Trip ' + del.tripIndex + '/' + del.totalTrips + '</div></div>' +
           '<button type="button" class="modal-close" onclick="window.closeModal()">×</button></div>' +
           (isLast ? '<div class="card-sub stack-sm" style="font-size:12px;"><div class="row-between"><span>Total Order</span><strong>' + formatNumber(ord.totalQty) + ' pcs</strong></div><div class="row-between"><span>Total Harga</span><strong>' + formatRupiah(ord.totalPrice) + '</strong></div><div class="row-between"><span>Sudah Dibayar</span><strong class="text-success">' + formatRupiah(ord.paidAmount) + '</strong></div></div>' : '') +
-          '<div class="form-group"><label class="form-label">Tanggal & Jam Pengantaran</label><input id="finishTimeVal" class="form-input" type="datetime-local" value="' + getNowDatetimeLocal() + '" /></div>' +
+          '<div class="form-group"><label class="form-label">Tanggal &amp; Jam Pengantaran</label><input id="finishTimeVal" class="form-input" type="datetime-local" value="' + getNowDatetimeLocal() + '" /></div>' +
           (isLast ? '<div class="form-group"><label class="form-label">Status Pembayaran</label><div class="grid-2"><label class="card-sub row-center" style="justify-content:center;padding:9px;"><input type="radio" name="finPay" value="lunas" ' + (paidNow ? 'checked' : '') + ' /> <strong>Lunas</strong></label><label class="card-sub row-center" style="justify-content:center;padding:9px;"><input type="radio" name="finPay" value="dp" ' + (!paidNow ? 'checked' : '') + ' /> <strong>Belum Lunas</strong></label></div></div>' : '') +
           '<div class="grid-2"><button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button><button type="button" class="btn btn-emerald btn-lg" onclick="window.confirmFinish(\'' + del.id + '\', ' + isLast + ')">Ya, Selesai</button></div></div>');
       };
@@ -1693,8 +1940,8 @@
         var iso = (timeEl && timeEl.value) ? new Date(timeEl.value).toISOString() : new Date().toISOString();
         if (isLast) {
           var checked = document.querySelector('input[name="finPay"]:checked');
-          if (checked && checked.value === 'lunas') { ord.payStatus = 'lunas'; ord.paidAmount = ord.totalPrice; }
-          else if (checked && checked.value === 'dp') ord.payStatus = 'dp';
+          if (checked && checked.value === 'lunas') { ord.payStatus = 'lunas'; ord.paidAmount = ord.totalPrice; ord.paidAt = iso; }
+          else if (checked && checked.value === 'dp') { ord.payStatus = 'dp'; }
         }
         state.history.unshift({ id: uid('his'), orderId: ord.id, qty: del.qty, deliveredAt: iso, deliveryType: 'diantar', customerName: ord.customerName, phone: ord.phone, address: ord.address, payStatusAtFinish: ord.payStatus, note: 'Trip ' + del.tripIndex + '/' + del.totalTrips });
         state.deliveries.splice(idx, 1); renumberOrderTrips(ord.id); saveData(); window.closeModal(); render();
@@ -1752,17 +1999,18 @@
 
       window.confirmTogglePay = function (orderId) {
         var ord = getOrderById(orderId); if (!ord) return;
-        var paid = ord.payStatus === 'lunas' || getRemainingBill(ord) === 0;
-        openModal('<div class="stack-md"><div class="title-md">Konfirmasi Ubah Status</div><div class="text-muted">Ubah status pembayaran <strong>' + escapeHtml(ord.customerName) + '</strong> menjadi <strong>' + (paid ? 'Belum Lunas' : 'Lunas') + '</strong>?</div><div class="grid-2"><button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button><button type="button" class="btn btn-navy btn-lg" onclick="window.applyTogglePay(\'' + ord.id + '\')">Ya, Ubah</button></div></div>');
+        var paid = isOrderPaid(ord);
+        openModal('<div class="stack-md"><div class="title-md">Konfirmasi Ubah Status</div><div class="text-muted">Ubah status pembayaran <strong>' + escapeHtml(ord.customerName) + '</strong> menjadi <strong>' + (paid ? 'Belum Lunas' : 'Lunas') + '</strong>?' + (!paid ? ' Order ini akan langsung dipindahkan ke tab <strong>Riwayat</strong>.' : ' Order ini akan kembali ke tab <strong>Order</strong>.') + '</div><div class="grid-2"><button type="button" class="btn btn-light btn-lg" onclick="window.closeModal()">Batal</button><button type="button" class="btn btn-navy btn-lg" onclick="window.applyTogglePay(\'' + ord.id + '\')">Ya, Ubah</button></div></div>');
       };
 
       window.applyTogglePay = function (orderId) {
         var ord = getOrderById(orderId); if (!ord) return;
-        if (ord.payStatus === 'lunas' || getRemainingBill(ord) === 0) {
-          ord.payStatus = 'dp'; ord.paidAmount = 0; showToast('Diubah ke Belum Lunas.', 'warning');
+        if (isOrderPaid(ord)) {
+          ord.payStatus = 'dp'; ord.paidAmount = 0; delete ord.paidAt;
+          showToast('Diubah ke Belum Lunas & dikembalikan ke Order.', 'warning');
         } else {
-          ord.payStatus = 'lunas'; ord.paidAmount = ord.totalPrice;
-          showToast(isOrderFinished(ord) ? 'Lunas! Order dipindahkan ke Riwayat.' : 'Status pembayaran diperbarui ke Lunas.', 'success');
+          ord.payStatus = 'lunas'; ord.paidAmount = ord.totalPrice; ord.paidAt = new Date().toISOString();
+          showToast('Lunas! Order langsung dipindahkan ke Riwayat.', 'success');
         }
         saveData(); window.closeModal(); render();
       };
@@ -1846,7 +2094,7 @@
       };
 
       window.applyClearAll = function () {
-        state.orders = []; state.deliveries = []; state.history = [];
+        state.orders = []; state.deliveries = []; state.history = []; state.expandedOrderIds = {};
         saveData(); window.closeModal(); render(); showToast('Semua data berhasil dikosongkan.', 'success');
       };
 
